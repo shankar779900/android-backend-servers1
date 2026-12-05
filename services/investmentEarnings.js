@@ -227,7 +227,7 @@ function buildWeeklyEarningsSummary(earnings, referenceDate = new Date()) {
     pendingAfterLastClaim.map((earning) => toIndiaMidnight(earning.creditedAt).getTime())
   ).size;
 
-  const claimAllowed = completedTradingDays >= 5 && totalUnclaimed > 0;
+  const claimAllowed = totalUnclaimed > 0;
   const alreadyClaimed = totalUnclaimed === 0;
 
   return {
@@ -619,7 +619,7 @@ async function getPortfolioSummaryForUser({ userId, referenceDate = new Date() }
   };
 }
 
-async function claimPendingWeekEarnings({ userId, referenceDate = new Date() }) {
+async function claimPendingDailyEarnings({ userId, referenceDate = new Date() }) {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) {
     throw new Error('User not found');
@@ -654,33 +654,23 @@ async function claimPendingWeekEarnings({ userId, referenceDate = new Date() }) 
     };
   }
 
-  const lastClaimed = await prisma.investmentEarning.findFirst({
-    where: { transaction: { userId }, status: 'claimed' },
-    orderBy: { claimedAt: 'desc' },
-  });
-
-  const claimableEarnings = allUnclaimedEarnings.filter((earning) => {
-    if (!lastClaimed || !lastClaimed.claimedAt) return true;
-    return new Date(earning.creditedAt).getTime() > new Date(lastClaimed.claimedAt).getTime();
-  });
-
-  const completedTradingDays = new Set(
-    claimableEarnings.map((earning) => new Date(earning.creditedAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })),
-  ).size;
-
-  if (completedTradingDays < 5) {
-    const err = new Error('You can claim only after 5 complete trading days since your last claim.');
-    err.statusCode = 400;
-    throw err;
-  }
+  const claimableEarnings = allUnclaimedEarnings;
 
   const totalClaimable = claimableEarnings.reduce((sum, earning) => sum + Number(earning.amount || 0), 0);
 
   await prisma.$transaction(async (tx) => {
-    await tx.investmentEarning.updateMany({
-      where: { id: { in: claimableEarnings.map((earning) => earning.id) } },
+    const claimed = await tx.investmentEarning.updateMany({
+      where: {
+        id: { in: claimableEarnings.map((earning) => earning.id) },
+        status: 'unclaimed',
+      },
       data: { status: 'claimed', claimedAt: new Date() },
     });
+    if (claimed.count !== claimableEarnings.length) {
+      const err = new Error('EARNINGS_ALREADY_CLAIMED');
+      err.statusCode = 409;
+      throw err;
+    }
 
     await tx.user.update({
       where: { id: userId },
@@ -697,9 +687,9 @@ async function claimPendingWeekEarnings({ userId, referenceDate = new Date() }) 
         type: 'earning',
         amount: totalClaimable,
         status: 'completed',
-        description: 'Claimed weekly earnings',
+        description: 'Claimed daily earnings',
         transactionId: `EARN-${Date.now()}`,
-        investmentName: 'Weekly Earnings',
+        investmentName: 'Daily Earnings',
         completedAt: new Date(),
       },
     });
@@ -732,7 +722,8 @@ module.exports = {
   processDailyInvestmentEarnings,
   buildWeeklyEarningsSummary,
   getPortfolioSummaryForUser,
-  claimPendingWeekEarnings,
+  claimPendingDailyEarnings,
+  claimPendingWeekEarnings: claimPendingDailyEarnings,
 };
 
 async function finalizeInvestment(investmentId) {

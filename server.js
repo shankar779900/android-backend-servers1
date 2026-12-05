@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const IORedis = require('ioredis');
 const { authenticator } = require('otplib');
-const { getPortfolioSummaryForUser, claimPendingWeekEarnings, processDailyInvestmentEarnings } = require('./services/investmentEarnings');
+const { getPortfolioSummaryForUser, claimPendingDailyEarnings, processDailyInvestmentEarnings } = require('./services/investmentEarnings');
 const { buildPendingDepositTransactionData } = require('./services/depositVerification');
 const {
   getDepositSettingsExpiresAt,
@@ -22,7 +22,7 @@ const {
 } = require('./services/depositSettingsExpiry');
 const { validateOtpSendRequest, shouldAllowExistingUserOtp } = require('./utils/otpFlow');
 const { bankAddOtpPurpose, generateOtp } = require('./utils/otpCodes');
-const { getAllowedPlanAmounts } = require('./utils/investmentPlanAvailability');
+const { getAllowedPlanAmounts, getEquityPlanReturnPercent } = require('./utils/investmentPlanAvailability');
 const { getInvestmentWorkingDays, getInvestmentCalendarDays } = require('./utils/investmentDuration');
 const {
   normalizeReferralCode,
@@ -2057,24 +2057,24 @@ app.get('/api/portfolio', async (req, res) => {
   }
 });
 
-app.post('/api/investment/claim-weekly-earnings', async (req, res) => {
+app.post(['/api/investment/claim-daily-earnings', '/api/investment/claim-weekly-earnings'], async (req, res) => {
   const session = await getSessionFromRequest(req);
   if (!session) {
     return res.status(401).json({ error: 'Missing auth token' });
   }
 
   try {
-    const result = await claimPendingWeekEarnings({ userId: session.userId, referenceDate: new Date() });
+    const result = await claimPendingDailyEarnings({ userId: session.userId, referenceDate: new Date() });
     await Promise.all([
       cacheDel(walletBalanceCacheKey(session.userId)),
       cacheDel(portfolioCacheKey(session.userId)),
       cacheDel(walletTransactionsCacheKey(session.userId)),
     ]).catch((err) => {
-      console.warn('[cache] invalidate after weekly earnings claim failed', err?.message || err);
+      console.warn('[cache] invalidate after daily earnings claim failed', err?.message || err);
     });
     return res.json(result);
   } catch (error) {
-    const message = error?.message || 'Unable to claim weekly earnings.';
+    const message = error?.message || 'Unable to claim daily earnings.';
     const status = error?.statusCode || 500;
     return res.status(status).json({ error: message });
   }
@@ -2161,6 +2161,13 @@ app.post('/api/portfolio/purchase', async (req, res) => {
   if (!allowedAmountsForType.includes(numericAmount)) {
     return res.status(400).json({ error: 'This plan is not available', supportedAmounts: allowedAmountsForType });
   }
+
+  const isEquityPlan = String(planType || '').trim().toLowerCase() === 'equity';
+  const effectiveReturnPercent = isEquityPlan
+    ? getEquityPlanReturnPercent(numericAmount)
+    : Number(returnPercent || 0);
+  const effectiveReturnLabel = isEquityPlan ? `Up to ${effectiveReturnPercent}%` : returnLabel;
+  const effectivePremium = isEquityPlan ? numericAmount >= 150000 : premium;
 
   const planIdValue = String(planId || '').trim();
   if (!planIdValue) {
@@ -2344,7 +2351,14 @@ app.post('/api/portfolio/purchase', async (req, res) => {
       const expiresAt = new Date(purchasedAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
 
       const workingDays = getInvestmentWorkingDays(durationLabel || '30 Days', planType);
-      const totalProfit = Number(totalReturn && Number(totalReturn) > 0 ? Number(totalReturn) - numericAmount : numericAmount * ((Number(returnPercent || 0)) / 100));
+      const totalProfit = Number(isEquityPlan
+        ? numericAmount * (effectiveReturnPercent / 100)
+        : totalReturn && Number(totalReturn) > 0
+          ? Number(totalReturn) - numericAmount
+          : numericAmount * (Number(returnPercent || 0) / 100));
+      const effectiveTotalReturn = isEquityPlan
+        ? numericAmount + totalProfit
+        : Number(totalReturn || numericAmount + totalProfit);
       const dailyProfit = workingDays ? totalProfit / workingDays : 0;
 
       const created = await tx.transaction.create({
@@ -2360,8 +2374,8 @@ app.post('/api/portfolio/purchase', async (req, res) => {
           investmentName: planName,
           investmentDuration: durationLabel || `${workingDays} Working Days`,
           investmentDurationDays: workingDays,
-          returnPercent: Number(returnPercent || 0),
-          expectedReturn: Number(totalReturn || numericAmount + totalProfit),
+          returnPercent: effectiveReturnPercent,
+          expectedReturn: effectiveTotalReturn,
           totalProfit: Number(totalProfit || 0),
           dailyProfit: Number(dailyProfit || 0),
           investmentStartAt: purchasedAt,
@@ -2372,9 +2386,9 @@ app.post('/api/portfolio/purchase', async (req, res) => {
           investmentDetails: JSON.stringify({
             planType,
             amountLabel,
-            returnLabel,
-            returnPercent: Number(returnPercent || 0),
-            premium,
+            returnLabel: effectiveReturnLabel,
+            returnPercent: effectiveReturnPercent,
+            premium: effectivePremium,
             durationLabel: durationLabel || `${workingDays} Working Days`,
             expiresAt: expiresAt.toISOString(),
             workingDays,

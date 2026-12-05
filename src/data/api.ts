@@ -252,7 +252,7 @@ export async function resetPassword(email: string, otp: string, password: string
 }
 
 export async function claimWeeklyEarnings() {
-  return request('/api/investment/claim-weekly-earnings', {
+  return request('/api/investment/claim-daily-earnings', {
     method: 'POST',
   });
 }

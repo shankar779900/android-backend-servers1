@@ -43,7 +43,7 @@ function mockPrismaForPortfolio(testDate) {
   prisma.holiday = { findMany: async () => [] };
 }
 
-test('buildWeeklyEarningsSummary shows total unclaimed balance and unlocks claim after 5 trading days', () => {
+test('buildWeeklyEarningsSummary allows claiming whenever earnings are unclaimed', () => {
   const now = new Date('2026-08-17T12:00:00+05:30');
   const earnings = [
     { creditedAt: new Date('2026-08-17T00:00:00+05:30'), amount: 100, status: 'unclaimed' },
@@ -57,6 +57,18 @@ test('buildWeeklyEarningsSummary shows total unclaimed balance and unlocks claim
 
   assert.equal(summary.totalUnclaimed, 700);
   assert.equal(summary.completedTradingDays, 5);
+  assert.equal(summary.claimAllowed, true);
+  assert.equal(summary.alreadyClaimed, false);
+});
+
+test('a single unclaimed earning is immediately claimable', () => {
+  const earnings = [
+    { creditedAt: new Date('2026-08-17T00:00:00+05:30'), amount: 125, status: 'unclaimed' },
+  ];
+
+  const summary = buildWeeklyEarningsSummary(earnings, new Date('2026-08-17T12:00:00+05:30'));
+
+  assert.equal(summary.totalUnclaimed, 125);
   assert.equal(summary.claimAllowed, true);
   assert.equal(summary.alreadyClaimed, false);
 });

@@ -12,4 +12,10 @@ function getAllowedPlanAmounts(planType) {
   return ALLOWED_PLAN_AMOUNTS[planType] || DEFAULT_ALLOWED_PLAN_AMOUNTS;
 }
 
-module.exports = { getAllowedPlanAmounts };
+function getEquityPlanReturnPercent(amount) {
+  const numericAmount = Number(amount || 0);
+  if (!ALLOWED_PLAN_AMOUNTS.equity.includes(numericAmount)) return null;
+  return numericAmount >= 150000 ? 45 : 40;
+}
+
+module.exports = { getAllowedPlanAmounts, getEquityPlanReturnPercent };
