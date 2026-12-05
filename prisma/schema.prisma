@@ -22,6 +22,7 @@ model User {
   referralPurchaseBonusPaid Boolean      @default(false)
   referralBonusEarned     Float         @default(0)
   referralCount           Int           @default(0)
+  isSuspended            Boolean       @default(false)
   twoFactorEnabled   Boolean       @default(false)
   twoFactorSecret    String?
   createdAt          DateTime      @default(now())

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { getAllowedPlanAmounts, getEquityPlanReturnPercent } = require('../utils/investmentPlanAvailability');
+const { getAllowedPlanAmounts, getCanonicalInvestmentPlan } = require('../utils/investmentPlanAvailability');
 
 test('equity plans include the configured amounts below ₹5,000', () => {
   const amounts = getAllowedPlanAmounts('equity');
@@ -23,10 +23,19 @@ test('existing supported amounts remain available', () => {
   assert.deepEqual(getAllowedPlanAmounts('commodities'), [10000, 15000, 27000, 41000, 46000, 48000, 65000, 95000]);
 });
 
-test('equity growth and pro plans use their configured canonical returns', () => {
-  assert.equal(getEquityPlanReturnPercent(10000), 40);
-  assert.equal(getEquityPlanReturnPercent(100000), 40);
-  assert.equal(getEquityPlanReturnPercent(150000), 45);
-  assert.equal(getEquityPlanReturnPercent(300000), 45);
-  assert.equal(getEquityPlanReturnPercent(99999), null);
+test('investment plan metadata is canonical and rejects mismatched plan IDs', () => {
+  const plan = getCanonicalInvestmentPlan('equity', '2000', 2000);
+  assert.equal(plan.planName, 'Equity Growth Plan');
+  assert.equal(plan.returnPercent, 40);
+  assert.equal(plan.durationLabel, '1 Month');
+  assert.equal(getCanonicalInvestmentPlan('equity', '3500', 2000), null);
+  assert.equal(getCanonicalInvestmentPlan('equity', '2000', 9999), null);
+});
+
+test('equity pro plans use a 45% return', () => {
+  const plan = getCanonicalInvestmentPlan('equity', '300000', 300000);
+
+  assert.equal(plan.planName, 'Equity Pro Plan');
+  assert.equal(plan.returnPercent, 45);
+  assert.equal(plan.premium, true);
 });

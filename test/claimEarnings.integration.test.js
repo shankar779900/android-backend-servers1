@@ -7,7 +7,7 @@ const prisma = new PrismaClient();
 
 const { claimPendingWeekEarnings } = require('../services/investmentEarnings');
 
-test('claiming weekly earnings creates a transaction and updates user balance', async () => {
+test('claiming daily earnings creates a transaction and updates user balance', async () => {
   const unique = Date.now();
   const userId = `itest-user-${unique}`;
   const txId = `itest-tx-${unique}`;

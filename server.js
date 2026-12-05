@@ -22,7 +22,7 @@ const {
 } = require('./services/depositSettingsExpiry');
 const { validateOtpSendRequest, shouldAllowExistingUserOtp } = require('./utils/otpFlow');
 const { bankAddOtpPurpose, generateOtp } = require('./utils/otpCodes');
-const { getAllowedPlanAmounts, getEquityPlanReturnPercent } = require('./utils/investmentPlanAvailability');
+const { getAllowedPlanAmounts, getCanonicalInvestmentPlan } = require('./utils/investmentPlanAvailability');
 const { getInvestmentWorkingDays, getInvestmentCalendarDays } = require('./utils/investmentDuration');
 const {
   normalizeReferralCode,
@@ -436,6 +436,27 @@ const ADMIN_PANEL_PATH = (process.env.ADMIN_PANEL_PATH || '/overgearred/admin').
 const OTP_EXPIRY_MINUTES = 5;
 const OTP_RESEND_DELAY_SECONDS = 60;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
+const authAttemptWindows = new Map();
+
+function isAuthAttemptBlocked(key) {
+  const now = Date.now();
+  const window = authAttemptWindows.get(key);
+  if (!window || now >= window.resetAt) {
+    authAttemptWindows.set(key, { count: 0, resetAt: now + 15 * 60 * 1000 });
+    return false;
+  }
+  return window.count >= 10;
+}
+
+function recordAuthAttemptFailure(key) {
+  const now = Date.now();
+  let window = authAttemptWindows.get(key);
+  if (!window || now >= window.resetAt) {
+    window = { count: 0, resetAt: now + 15 * 60 * 1000 };
+  }
+  window.count += 1;
+  authAttemptWindows.set(key, window);
+}
 
 app.use(cors({ origin: true, credentials: true }));
 app.use(bodyParser.json());
@@ -497,7 +518,17 @@ const storage = multer.diskStorage({
     cb(null, safe);
   },
 });
-const upload = multer({ storage });
+const imageUpload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (!/^image\/(jpeg|png|webp)$/.test(String(file.mimetype || '').toLowerCase())) {
+      return cb(new multer.MulterError('LIMIT_UNEXPECTED_FILE', file.fieldname));
+    }
+    return cb(null, true);
+  },
+});
+const upload = imageUpload;
 
 // Serve the admin UI at a non-obvious path; admin APIs still require authentication.
 const adminStaticPath = path.join(__dirname, 'admin');
@@ -893,12 +924,22 @@ app.post('/api/admin/password-reset', async (req, res) => {
 app.post('/api/admin/login', async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: 'username and password are required' });
+  const authKey = `admin:${String(username).trim().toLowerCase()}:${req.ip}`;
+  if (isAuthAttemptBlocked(authKey)) {
+    return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+  }
 
   const admin = await prisma.admin.findUnique({ where: { username } });
-  if (!admin) return res.status(401).json({ error: 'Invalid credentials' });
+  if (!admin) {
+    recordAuthAttemptFailure(authKey);
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
 
   const match = await bcrypt.compare(password, admin.password);
-  if (!match) return res.status(401).json({ error: 'Invalid credentials' });
+  if (!match) {
+    recordAuthAttemptFailure(authKey);
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
 
   if (admin.twoFactorEnabled) {
     return res.json({ requires2fa: true, adminId: admin.id });
@@ -1135,7 +1176,9 @@ app.post('/api/admin/add-balance', async (req, res) => {
 
   const { userId, amount, reason } = req.body || {};
   const numeric = Number(amount || 0);
-  if (!userId || !numeric) return res.status(400).json({ error: 'userId and amount are required' });
+  if (!userId || !Number.isFinite(numeric) || numeric <= 0) {
+    return res.status(400).json({ error: 'userId and a positive amount are required' });
+  }
 
   try {
     // Perform update and transaction creation atomically
@@ -1243,8 +1286,12 @@ app.post('/api/admin/verify-transaction', async (req, res) => {
         }
 
         const result = await prisma.$transaction(async (tx) => {
-          const updatedTxn = await tx.transaction.update({
-            where: { id: txn.id },
+          const claimed = await tx.transaction.updateMany({
+            where: {
+              id: txn.id,
+              status: 'pending',
+              verificationStatus: 'pending',
+            },
             data: {
               status: 'completed',
               verificationStatus: 'verified',
@@ -1253,6 +1300,12 @@ app.post('/api/admin/verify-transaction', async (req, res) => {
               completedAt: new Date(),
             }
           });
+          if (claimed.count !== 1) {
+            const err = new Error('TRANSACTION_ALREADY_PROCESSED');
+            err.code = 'TRANSACTION_ALREADY_PROCESSED';
+            throw err;
+          }
+          const updatedTxn = await tx.transaction.findUnique({ where: { id: txn.id } });
           const updatedUser = await tx.user.update({ where: { id: txn.userId }, data: { balance: { increment: Number(txn.amount || 0) } } });
           return { updatedTxn, updatedUser };
         });
@@ -1273,8 +1326,8 @@ app.post('/api/admin/verify-transaction', async (req, res) => {
     if (action === 'reject') {
       const reversalAmount = Number(txn.amount || 0);
       const result = await prisma.$transaction(async (tx) => {
-        const updatedTxn = await tx.transaction.update({
-          where: { id: txn.id },
+        const claimed = await tx.transaction.updateMany({
+          where: { id: txn.id, status: 'pending' },
           data: {
             status: 'rejected',
             verificationStatus: 'rejected',
@@ -1283,6 +1336,12 @@ app.post('/api/admin/verify-transaction', async (req, res) => {
             completedAt: new Date(),
           }
         });
+        if (claimed.count !== 1) {
+          const err = new Error('TRANSACTION_ALREADY_PROCESSED');
+          err.code = 'TRANSACTION_ALREADY_PROCESSED';
+          throw err;
+        }
+        const updatedTxn = await tx.transaction.findUnique({ where: { id: txn.id } });
 
         let updatedUser = null;
         if (txn.type === 'withdraw') {
@@ -1309,6 +1368,9 @@ app.post('/api/admin/verify-transaction', async (req, res) => {
     return res.status(400).json({ error: 'Unknown action' });
   } catch (err) {
     console.error('[admin/verify-transaction] error', err?.message || err);
+    if (err?.code === 'TRANSACTION_ALREADY_PROCESSED') {
+      return res.status(409).json({ error: 'This transaction has already been processed.' });
+    }
     return res.status(500).json({ error: 'Unable to verify transaction' });
   }
 });
@@ -1355,6 +1417,10 @@ app.post('/api/login', async (req, res) => {
   if (!identifier || !password) {
     return res.status(400).json({ error: 'Identifier and password are required' });
   }
+  const authKey = `user:${String(identifier).trim().toLowerCase()}:${req.ip}`;
+  if (isAuthAttemptBlocked(authKey)) {
+    return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+  }
 
   const user = await prisma.user.findFirst({
     where: {
@@ -1363,12 +1429,17 @@ app.post('/api/login', async (req, res) => {
   });
 
   if (!user) {
+    recordAuthAttemptFailure(authKey);
     return res.status(404).json({ error: 'User does not exist. Please register.' });
   }
 
   const match = await bcrypt.compare(password, user.password);
   if (!match) {
+    recordAuthAttemptFailure(authKey);
     return res.status(401).json({ error: 'Invalid credentials' });
+  }
+  if (user.isSuspended) {
+    return res.status(403).json({ error: 'This account is suspended.' });
   }
 
   const rateLimit = await canSendOTP(user.email, 'login');
@@ -1392,13 +1463,21 @@ app.post('/api/login', async (req, res) => {
 app.post('/api/login/send-otp', async (req, res) => {
   const { identifier, password } = req.body || {};
   if (!identifier || !password) return res.status(400).json({ error: 'Identifier and password are required' });
+  const authKey = `user:${String(identifier).trim().toLowerCase()}:${req.ip}`;
+  if (isAuthAttemptBlocked(authKey)) {
+    return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
+  }
 
   const normalizedIdentifier = String(identifier).trim();
   const user = await prisma.user.findFirst({
     where: { OR: [{ email: normalizedIdentifier.toLowerCase() }, { phoneNumber: normalizedIdentifier }] },
   });
   if (!user || !(await bcrypt.compare(password, user.password))) {
+    recordAuthAttemptFailure(authKey);
     return res.status(401).json({ error: 'Invalid credentials' });
+  }
+  if (user.isSuspended) {
+    return res.status(403).json({ error: 'This account is suspended.' });
   }
 
   const rateLimit = await canSendOTP(user.email, 'login');
@@ -1510,6 +1589,9 @@ app.post('/api/login/verify-otp', async (req, res) => {
   if (!email || !otp) return res.status(400).json({ error: 'Email and OTP are required' });
 
   const user = await prisma.user.findUnique({ where: { email: String(email).trim().toLowerCase() } });
+  if (user?.isSuspended) {
+    return res.status(403).json({ error: 'This account is suspended.' });
+  }
   if (!user || !(await consumeOTP(user.email, otp, 'login'))) {
     return res.status(400).json({ error: 'Invalid or expired OTP' });
   }
@@ -1601,6 +1683,9 @@ app.post('/api/2fa/verify', async (req, res) => {
   }
 
   const user = await prisma.user.findUnique({ where: { email } });
+  if (user?.isSuspended) {
+    return res.status(403).json({ error: 'This account is suspended.' });
+  }
   if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
@@ -1610,7 +1695,7 @@ app.post('/api/2fa/verify', async (req, res) => {
   }
 
   const token = createToken();
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 *  60 * 1000);
 
   await prisma.session.create({
     data: {
@@ -2148,7 +2233,7 @@ app.post('/api/portfolio/purchase', async (req, res) => {
   const purchaseStart = Date.now();
 
   const payload = req.body || {};
-  const { planId, planName, planType, amount, amountLabel, returnLabel, returnPercent, durationLabel, totalReturn, premium } = payload;
+  const { planId, planType, amount } = payload;
 
   // Determine allowed plan amounts per planType
   const numericAmount = Number(amount || 0);
@@ -2162,12 +2247,10 @@ app.post('/api/portfolio/purchase', async (req, res) => {
     return res.status(400).json({ error: 'This plan is not available', supportedAmounts: allowedAmountsForType });
   }
 
-  const isEquityPlan = String(planType || '').trim().toLowerCase() === 'equity';
-  const effectiveReturnPercent = isEquityPlan
-    ? getEquityPlanReturnPercent(numericAmount)
-    : Number(returnPercent || 0);
-  const effectiveReturnLabel = isEquityPlan ? `Up to ${effectiveReturnPercent}%` : returnLabel;
-  const effectivePremium = isEquityPlan ? numericAmount >= 150000 : premium;
+  const canonicalPlan = getCanonicalInvestmentPlan(planType, planId, numericAmount);
+  if (!canonicalPlan) {
+    return res.status(400).json({ error: 'This investment plan is not available' });
+  }
 
   const planIdValue = String(planId || '').trim();
   if (!planIdValue) {
@@ -2183,6 +2266,7 @@ app.post('/api/portfolio/purchase', async (req, res) => {
   if (isFno && quantity > 1) {
     return res.status(400).json({ error: 'Maximum allowed quantity for F&O plans is 1' });
   }
+  const purchaseAmount = numericAmount * quantity;
 
   // Enforce single-active/30-day cooldown only for F&O plans.
   // To guarantee a client-visible response within ~100ms, run these DB checks with a short timeout.
@@ -2268,7 +2352,7 @@ app.post('/api/portfolio/purchase', async (req, res) => {
     if (userRes && userRes.ok) {
       user = userRes.result;
       if (!user) return res.status(404).json({ error: 'User not found' });
-      if (user.balance < numericAmount) {
+      if (user.balance < purchaseAmount) {
         return res.status(400).json({ error: 'Insufficient balance' });
       }
     } else {
@@ -2337,8 +2421,8 @@ app.post('/api/portfolio/purchase', async (req, res) => {
 
       // Atomically decrement balance only if sufficient funds
       const updateRes = await tx.user.updateMany({
-        where: { id: session.userId, balance: { gte: numericAmount } },
-        data: { balance: { decrement: numericAmount } },
+        where: { id: session.userId, balance: { gte: purchaseAmount } },
+        data: { balance: { decrement: purchaseAmount } },
       });
       if (!updateRes || updateRes.count === 0) {
         const err = new Error('INSUFFICIENT_BALANCE');
@@ -2347,35 +2431,28 @@ app.post('/api/portfolio/purchase', async (req, res) => {
       }
 
       const purchasedAt = new Date();
-      const durationDays = Math.max(getInvestmentCalendarDays(durationLabel || '30 Days'), 1);
+      const durationDays = Math.max(getInvestmentCalendarDays(canonicalPlan.durationLabel), 1);
       const expiresAt = new Date(purchasedAt.getTime() + durationDays * 24 * 60 * 60 * 1000);
 
-      const workingDays = getInvestmentWorkingDays(durationLabel || '30 Days', planType);
-      const totalProfit = Number(isEquityPlan
-        ? numericAmount * (effectiveReturnPercent / 100)
-        : totalReturn && Number(totalReturn) > 0
-          ? Number(totalReturn) - numericAmount
-          : numericAmount * (Number(returnPercent || 0) / 100));
-      const effectiveTotalReturn = isEquityPlan
-        ? numericAmount + totalProfit
-        : Number(totalReturn || numericAmount + totalProfit);
+      const workingDays = getInvestmentWorkingDays(canonicalPlan.durationLabel, canonicalPlan.planType);
+      const totalProfit = purchaseAmount * (canonicalPlan.returnPercent / 100);
       const dailyProfit = workingDays ? totalProfit / workingDays : 0;
 
       const created = await tx.transaction.create({
         data: {
           id: createId(),
           type: 'investment',
-          amount: numericAmount,
+          amount: purchaseAmount,
           status: 'completed',
-          description: `Purchased ${planName || 'Investment Plan'}`,
+          description: `Purchased ${canonicalPlan.planName}`,
           transactionId: `INV-${Date.now()}`,
           user: { connect: { id: session.userId } },
-          investmentPlanId: planIdValue,
-          investmentName: planName,
-          investmentDuration: durationLabel || `${workingDays} Working Days`,
+          investmentPlanId: canonicalPlan.planId,
+          investmentName: canonicalPlan.planName,
+          investmentDuration: canonicalPlan.durationLabel,
           investmentDurationDays: workingDays,
-          returnPercent: effectiveReturnPercent,
-          expectedReturn: effectiveTotalReturn,
+          returnPercent: canonicalPlan.returnPercent,
+          expectedReturn: purchaseAmount + totalProfit,
           totalProfit: Number(totalProfit || 0),
           dailyProfit: Number(dailyProfit || 0),
           investmentStartAt: purchasedAt,
@@ -2384,12 +2461,13 @@ app.post('/api/portfolio/purchase', async (req, res) => {
           creditedEarnings: 0,
           investmentStatus: 'Active',
           investmentDetails: JSON.stringify({
-            planType,
-            amountLabel,
-            returnLabel: effectiveReturnLabel,
-            returnPercent: effectiveReturnPercent,
-            premium: effectivePremium,
-            durationLabel: durationLabel || `${workingDays} Working Days`,
+            planType: canonicalPlan.planType,
+            amountLabel: canonicalPlan.amountLabel,
+            returnLabel: canonicalPlan.returnLabel,
+            returnPercent: canonicalPlan.returnPercent,
+            premium: canonicalPlan.premium,
+            quantity,
+            durationLabel: canonicalPlan.durationLabel,
             expiresAt: expiresAt.toISOString(),
             workingDays,
             totalProfit: Number(totalProfit || 0),
@@ -2404,7 +2482,7 @@ app.post('/api/portfolio/purchase', async (req, res) => {
           id: createId(),
           userId: session.userId,
           investmentTransactionId: created.id,
-          rewardAmount: generateScratchCardReward(numericAmount),
+          rewardAmount: generateScratchCardReward(purchaseAmount),
         },
       });
 
@@ -2415,7 +2493,7 @@ app.post('/api/portfolio/purchase', async (req, res) => {
     const referralAward = await awardReferralBonusForReferrer({
       prisma,
       userId: session.userId,
-      purchaseAmount: numericAmount,
+      purchaseAmount,
     });
 
     if (referralAward.awarded) {
@@ -2739,7 +2817,13 @@ if (fs.existsSync(path.join(customerWebDistPath, 'index.html'))) {
 
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(500).json({ error: 'Internal server error' });
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'Uploaded image is too large. Maximum size is 5 MB.' });
+    }
+    return res.status(400).json({ error: 'Upload must be a JPEG, PNG, or WebP image.' });
+  }
+  return res.status(500).json({ error: 'Internal server error' });
 });
 
 app.listen(port, '0.0.0.0', () => {

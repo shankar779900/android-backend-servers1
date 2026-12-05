@@ -199,15 +199,15 @@ test('purchaseInvestment stores return metadata needed for accurate daily credit
     planType: 'equity',
     amount: 10000,
     amountLabel: '₹10,000',
-    returnLabel: 'Up to 30%',
-    returnPercent: 30,
+    returnLabel: 'Up to 40%',
+    returnPercent: 40,
     durationLabel: '1 Month',
     premium: false,
   });
 
-  assert.equal(capturedCreateData.returnPercent, 30);
-  assert.equal(capturedCreateData.totalProfit, 3000);
-  assert.equal(capturedCreateData.expectedReturn, 13000);
+  assert.equal(capturedCreateData.returnPercent, 40);
+  assert.equal(capturedCreateData.totalProfit, 4000);
+  assert.equal(capturedCreateData.expectedReturn, 14000);
   assert.equal(capturedCreateData.workingDays, 22);
   assert.equal(capturedCreateData.investmentStatus, 'Active');
   assert.equal(capturedCreateData.creditedEarnings, 0);
