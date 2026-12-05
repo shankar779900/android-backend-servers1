@@ -85,7 +85,7 @@ export async function resetPassword(email: string, otp: string, password: string
   return request('/api/password-reset', { method: 'POST', body: JSON.stringify({ email, otp, password }) });
 }
 export async function claimWeeklyEarnings() {
-  return request('/api/investment/claim-weekly-earnings', { method: 'POST' });
+  return request('/api/investment/claim-daily-earnings', { method: 'POST' });
 }
 export async function fetchDepositSettings() { return request('/api/wallet/deposit-settings'); }
 export async function submitDeposit(amount: number, paymentMethod: string, utrNumber?: string, proof?: { uri: string; type: string; name: string }) {

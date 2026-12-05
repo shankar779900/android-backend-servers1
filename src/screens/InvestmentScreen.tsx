@@ -245,16 +245,16 @@ export default function InvestmentScreen() {
 
       <View style={styles.weeklyCard}>
         <View style={styles.weeklyHeader}>
-          <Text style={styles.weeklyTitle}>This week earnings</Text>
-          <Text style={styles.weeklyMeta}>{weeklyData.completedTradingDays} trading days completed</Text>
+          <Text style={styles.weeklyTitle}>Daily earnings</Text>
+          <Text style={styles.weeklyMeta}>{weeklyData.completedTradingDays} earning days</Text>
         </View>
         <Text style={styles.weeklyAmount}>{formatCurrency(weeklyGain)}</Text>
         <Text style={styles.weeklyDescription}>
           {weeklyData.claimAllowed
-            ? 'Ready to claim your completed weekly earnings.'
+            ? 'Ready to claim now.'
             : weeklyData.alreadyClaimed
-            ? 'This week’s earnings have already been claimed.'
-            : 'Claim after 5 complete trading days.'}
+            ? 'No pending earnings to claim.'
+            : 'Your earnings will appear as they are credited.'}
         </Text>
         <View style={styles.weeklyActionsRow}>
           <Text style={styles.weeklyPeriod}>{weeklyData.weekStart ? `${new Date(weeklyData.weekStart).toLocaleDateString()} - ${new Date(weeklyData.weekEnd || '').toLocaleDateString()}` : ''}</Text>
@@ -264,7 +264,7 @@ export default function InvestmentScreen() {
               if (claimingWeeklyRef.current) return;
 
               if (!weeklyData.claimAllowed) {
-                showError(weeklyData.alreadyClaimed ? 'You have already claimed this week earnings.' : 'Wait until 5 complete trading days to claim this week earnings.');
+                showError(weeklyData.alreadyClaimed ? 'You have already claimed your earnings.' : 'No earnings available to claim.');
                 return;
               }
 
@@ -278,7 +278,7 @@ export default function InvestmentScreen() {
                   await updateUser({ balance: result.balance });
                 }
               } catch (error: any) {
-                const friendly = getUserFriendlyError(error?.message || 'Unable to claim weekly earnings.');
+                const friendly = getUserFriendlyError(error?.message || 'Unable to claim daily earnings.');
                 if (friendly) {
                   showError(friendly);
                 }
