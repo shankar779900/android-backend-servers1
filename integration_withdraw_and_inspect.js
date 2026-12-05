@@ -89,7 +89,7 @@ Key: ${key}`);
     } catch (err) {
       console.error('cache inspect error for', key, err.response ? err.response.data : err.message);
     }
-  }
 
+  }
   await prisma.$disconnect();
 })();
