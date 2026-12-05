@@ -1,0 +1,45 @@
+version: '3.8'
+services:
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: defaultdb
+      MYSQL_USER: dev
+      MYSQL_PASSWORD: devpass
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  backend:
+    build: .
+    command: npm run backend
+    environment:
+      - PORT=4000
+      - DATABASE_URL=mysql://dev:devpass@db:3306/defaultdb
+      - REDIS_URL=redis://redis:6379
+    ports:
+      - "4000:4000"
+    depends_on:
+      - db
+      - redis
+
+  worker:
+    build: .
+    command: node backend/workers/finalizeWorker.js
+    environment:
+      - DATABASE_URL=mysql://dev:devpass@db:3306/defaultdb
+      - REDIS_URL=redis://redis:6379
+      - WORKER_CONCURRENCY=2
+    depends_on:
+      - db
+      - redis
+
+volumes:
+  db_data:

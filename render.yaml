@@ -1,0 +1,62 @@
+# Render manifest for GrowUp Investments backend
+# - Uses Docker images built from the repository Dockerfile
+# - Keep secrets in the Render dashboard (do NOT commit secrets here)
+
+services:
+  - type: web
+    name: growup-backend
+    env: docker
+    repo: https://github.com/garpsan9090/android-backend-server.git
+    branch: main
+    dockerfilePath: Dockerfile
+    plan: starter
+    region: oregon
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "4000"
+      - key: DATABASE_URL
+        value: "REPLACE_IN_DASHBOARD"
+      - key: REDIS_URL
+        value: "REPLACE_IN_DASHBOARD"
+      - key: UPSTASH_REDIS_REST_URL
+        value: "REPLACE_IN_DASHBOARD"
+      - key: UPSTASH_REDIS_REST_TOKEN
+        value: "REPLACE_IN_DASHBOARD"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_SECURE
+        sync: false
+      - key: EMAIL_USER
+        sync: false
+      - key: EMAIL_PASS
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+
+  - type: worker
+    name: growup-backend-worker
+    env: docker
+    repo: https://github.com/garpsan9090/android-backend-server.git
+    branch: main
+    dockerfilePath: Dockerfile
+    plan: starter
+    region: oregon
+    startCommand: node workers/dbPurchaseWorker.js
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        value: "REPLACE_IN_DASHBOARD"
+      - key: REDIS_URL
+        value: "REPLACE_IN_DASHBOARD"
+      - key: UPSTASH_REDIS_REST_URL
+        value: "REPLACE_IN_DASHBOARD"
+      - key: UPSTASH_REDIS_REST_TOKEN
+        value: "REPLACE_IN_DASHBOARD"
+
+# Notes:
+# - Set `DATABASE_URL` to a production MySQL instance (Render-managed MySQL or external provider).
+# - If using Upstash for Redis, set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
+# - For Prisma migrations, run `npx prisma migrate deploy` from the backend during build or manually.

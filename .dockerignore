@@ -1,0 +1,16 @@
+node_modules
+.env.local
+.env
+backend/.env.local
+backend/.env
+dist
+build
+.git
+**/.git
+.idea/
+**/node_modules
+platform-tools/
+platform-tools.zip
+npm-debug.log
+Dockerfile
+docker-compose.yml
