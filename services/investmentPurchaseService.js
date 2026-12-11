@@ -138,10 +138,15 @@ async function purchaseInvestment({
     }
 
     // decrement user balance and create transaction atomically
-    await tx.user.update({
-      where: { id: userId },
+    const balanceUpdate = await tx.user.updateMany({
+      where: { id: userId, balance: { gte: investmentAmount } },
       data: { balance: { decrement: investmentAmount } },
     });
+    if (balanceUpdate.count !== 1) {
+      const err = new Error('Insufficient balance');
+      err.code = 'INSUFFICIENT_BALANCE';
+      throw err;
+    }
 
     return tx.transaction.create({
       data: {

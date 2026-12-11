@@ -4,6 +4,7 @@ let adminToken = localStorage.getItem('adminToken') || '';
 let currentView = 'login';
 let currentAuthView = 'login'; // 'login', 'signup', '2fa', '2fa-setup'
 let pending2faAdminId = '';
+let pending2faPassword = '';
 let currentTransactionStatus = 'all';
 let currentPendingTab = 'deposit';
 let currentUsersPage = 1;
@@ -178,6 +179,7 @@ function renderLoginForm() {
       
       if (data.requires2fa) {
         pending2faAdminId = data.adminId || '';
+        pending2faPassword = password;
         currentAdminId = data.adminId || currentAdminId;
         if (currentAdminId) localStorage.setItem('adminId', currentAdminId);
         currentAuthView = '2fa';
@@ -385,7 +387,7 @@ function renderTwoFactorVerify() {
       const response = await fetch(apiUrl('/api/admin/2fa/verify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ adminId: pending2faAdminId, code }),
+        body: JSON.stringify({ adminId: pending2faAdminId, code, password: pending2faPassword }),
       });
       const data = await readResponse(response);
       if (!response.ok) throw new Error(data.error || 'Verification failed');
@@ -395,6 +397,7 @@ function renderTwoFactorVerify() {
       localStorage.setItem('adminToken', adminToken);
       if (currentAdminId) localStorage.setItem('adminId', currentAdminId);
       pending2faAdminId = '';
+      pending2faPassword = '';
       currentAuthView = 'login';
       renderApp();
       createToast('Welcome back, admin.', 'success');
@@ -405,6 +408,7 @@ function renderTwoFactorVerify() {
 
   document.getElementById('2fa-back-btn').addEventListener('click', () => {
     pending2faAdminId = '';
+    pending2faPassword = '';
     currentAuthView = 'login';
     renderLogin();
   });
@@ -448,6 +452,7 @@ function renderTwoFactorSetup() {
       showAlert('2FA enabled successfully', 'ok');
       setTimeout(() => {
         pending2faAdminId = '';
+        pending2faPassword = '';
         currentAuthView = 'login';
         renderLogin();
       }, 2000);

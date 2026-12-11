@@ -190,10 +190,10 @@ export async function login(identifier: string, password: string) {
   });
 }
 
-export async function verifyTwoFactor(email: string, code: string) {
+export async function verifyTwoFactor(email: string, code: string, password: string) {
   return request('/api/2fa/verify', {
     method: 'POST',
-    body: JSON.stringify({ email, code }),
+    body: JSON.stringify({ email, code, password }),
   });
 }
 
@@ -210,9 +210,10 @@ export async function enableTwoFactor(code: string) {
   });
 }
 
-export async function disableTwoFactor() {
+export async function disableTwoFactor(code: string) {
   return request('/api/2fa/disable', {
     method: 'POST',
+    body: JSON.stringify({ code }),
   });
 }
 

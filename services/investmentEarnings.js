@@ -501,7 +501,8 @@ async function processDailyInvestmentEarnings() {
 
           const totalCredited = roundToTwo(aggregate._sum.amount || 0);
           const updateData = { creditedEarnings: totalCredited };
-          if (totalCredited >= totalProfit) {
+          const investmentEndReached = todayIndia.getTime() >= endAt.getTime();
+          if (investmentEndReached && totalCredited >= totalProfit) {
             updateData.investmentStatus = 'Completed';
             updateData.completedAt = new Date();
             await refundInvestmentPrincipal(tx, investment);
@@ -746,8 +747,10 @@ async function finalizeInvestment(investmentId) {
   const totalProfit = calculateTotalProfit(Number(investment.amount || 0), Number(investment.returnPercent || details.returnPercent || 0));
   const dailyProfit = calculateDailyProfit(totalProfit, intendedWorkingDays);
 
-  const earningsData = tradingDates.map((date, idx) => {
-    const isFinal = idx === tradingDates.length - 1;
+  const todayIndia = toIndiaMidnight(new Date());
+  const eligibleDates = tradingDates.filter((date) => date.getTime() <= todayIndia.getTime());
+  const earningsData = eligibleDates.map((date, idx) => {
+    const isFinal = date.getTime() === tradingDates[tradingDates.length - 1]?.getTime();
     const amount = isFinal ? roundToTwo(totalProfit - dailyProfit * (intendedWorkingDays - 1)) : dailyProfit;
     return {
       id: crypto.randomBytes(16).toString('hex'),

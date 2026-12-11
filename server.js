@@ -440,6 +440,9 @@ const authAttemptWindows = new Map();
 
 function isAuthAttemptBlocked(key) {
   const now = Date.now();
+  for (const [existingKey, window] of authAttemptWindows) {
+    if (now >= window.resetAt) authAttemptWindows.delete(existingKey);
+  }
   const window = authAttemptWindows.get(key);
   if (!window || now >= window.resetAt) {
     authAttemptWindows.set(key, { count: 0, resetAt: now + 15 * 60 * 1000 });
@@ -450,6 +453,9 @@ function isAuthAttemptBlocked(key) {
 
 function recordAuthAttemptFailure(key) {
   const now = Date.now();
+  for (const [existingKey, window] of authAttemptWindows) {
+    if (now >= window.resetAt) authAttemptWindows.delete(existingKey);
+  }
   let window = authAttemptWindows.get(key);
   if (!window || now >= window.resetAt) {
     window = { count: 0, resetAt: now + 15 * 60 * 1000 };
@@ -758,6 +764,13 @@ async function getSessionFromRequest(req) {
   try {
     const session = await prisma.session.findUnique({ where: { token } });
     if (!session || session.expiresAt < new Date()) return null;
+    if (session.userId) {
+      const user = await prisma.user.findUnique({
+        where: { id: session.userId },
+        select: { isSuspended: true },
+      });
+      if (!user || user.isSuspended) return null;
+    }
     return session;
   } catch (err) {
     console.error('[getSessionFromRequest] database error', err?.message || err);
@@ -985,10 +998,11 @@ app.post('/api/admin/2fa/enable', async (req, res) => {
 });
 
 app.post('/api/admin/2fa/verify', async (req, res) => {
-  const { adminId, code } = req.body || {};
-  if (!adminId || !code) return res.status(400).json({ error: 'adminId and code are required' });
+  const { adminId, code, password } = req.body || {};
+  if (!adminId || !code || !password) return res.status(400).json({ error: 'adminId, password and code are required' });
   const admin = await prisma.admin.findUnique({ where: { id: adminId } });
   if (!admin || !admin.twoFactorSecret) return res.status(400).json({ error: 'Invalid admin or 2FA not configured' });
+  if (!(await bcrypt.compare(password, admin.password))) return res.status(401).json({ error: 'Invalid credentials' });
   if (!verifyTwoFactorCode(code, admin.twoFactorSecret)) return res.status(400).json({ error: 'Invalid code' });
   const token = createToken();
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -1320,7 +1334,13 @@ app.post('/api/admin/verify-transaction', async (req, res) => {
       }
 
       // Non-deposit approvals: just mark verified
-      await prisma.transaction.update({ where: { id: txn.id }, data: { status: 'completed', verificationStatus: 'verified', verifiedBy: admin.username, verificationNotes: notes || '', completedAt: new Date() } });
+      const claimed = await prisma.transaction.updateMany({
+        where: { id: txn.id, status: 'pending', verificationStatus: 'pending' },
+        data: { status: 'completed', verificationStatus: 'verified', verifiedBy: admin.username, verificationNotes: notes || '', completedAt: new Date() },
+      });
+      if (claimed.count !== 1) {
+        return res.status(409).json({ error: 'This transaction has already been processed.' });
+      }
       return res.json({ message: 'Transaction approved' });
     }
     if (action === 'reject') {
@@ -1441,6 +1461,9 @@ app.post('/api/login', async (req, res) => {
   if (user.isSuspended) {
     return res.status(403).json({ error: 'This account is suspended.' });
   }
+  if (user.twoFactorEnabled) {
+    return res.json({ requires2fa: true, email: user.email });
+  }
 
   const rateLimit = await canSendOTP(user.email, 'login');
   if (!rateLimit.allowed) {
@@ -1478,6 +1501,9 @@ app.post('/api/login/send-otp', async (req, res) => {
   }
   if (user.isSuspended) {
     return res.status(403).json({ error: 'This account is suspended.' });
+  }
+  if (user.twoFactorEnabled) {
+    return res.json({ requires2fa: true, email: user.email });
   }
 
   const rateLimit = await canSendOTP(user.email, 'login');
@@ -1592,6 +1618,9 @@ app.post('/api/login/verify-otp', async (req, res) => {
   if (user?.isSuspended) {
     return res.status(403).json({ error: 'This account is suspended.' });
   }
+  if (user?.twoFactorEnabled) {
+    return res.status(400).json({ error: 'Use two-factor authentication for this account.' });
+  }
   if (!user || !(await consumeOTP(user.email, otp, 'login'))) {
     return res.status(400).json({ error: 'Invalid or expired OTP' });
   }
@@ -1662,10 +1691,14 @@ app.post('/api/2fa/disable', async (req, res) => {
   if (!session) {
     return res.status(401).json({ error: 'Missing auth token' });
   }
+  const { code } = req.body || {};
 
   const user = await prisma.user.findUnique({ where: { id: session.userId } });
   if (!user) {
     return res.status(404).json({ error: 'User not found' });
+  }
+  if (!user.twoFactorSecret || !code || !verifyTwoFactorCode(code, user.twoFactorSecret)) {
+    return res.status(400).json({ error: 'A valid two-factor code is required' });
   }
 
   await prisma.user.update({
@@ -1677,9 +1710,9 @@ app.post('/api/2fa/disable', async (req, res) => {
 });
 
 app.post('/api/2fa/verify', async (req, res) => {
-  const { email, code } = req.body || {};
-  if (!email || !code) {
-    return res.status(400).json({ error: 'Email and verification code are required' });
+  const { email, code, password } = req.body || {};
+  if (!email || !code || !password) {
+    return res.status(400).json({ error: 'Email, password and verification code are required' });
   }
 
   const user = await prisma.user.findUnique({ where: { email } });
@@ -1687,6 +1720,9 @@ app.post('/api/2fa/verify', async (req, res) => {
     return res.status(403).json({ error: 'This account is suspended.' });
   }
   if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
+    return res.status(401).json({ error: 'Invalid credentials' });
+  }
+  if (!(await bcrypt.compare(password, user.password))) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
 
@@ -2258,7 +2294,7 @@ app.post('/api/portfolio/purchase', async (req, res) => {
   }
 
   const quantity = Number(payload.quantity ?? 1);
-  if (!quantity || quantity < 1) {
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
     return res.status(400).json({ error: 'Plan quantity must be at least 1' });
   }
   // For F&O plans enforce single-quantity purchases
