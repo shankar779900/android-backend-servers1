@@ -2,12 +2,12 @@ import { useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { login, resendLoginOtp, verifyLoginOtp } from '../data/api';
+import { login, resendLoginOtp, verifyLoginOtp, verifyTwoFactor } from '../data/api';
 import PrimaryButton from '../components/PrimaryButton';
 import SectionCard from '../components/SectionCard';
+import AppIcon from '../components/AppIcon';
 
 export default function LoginScreen() {
   const navigation = useNavigation<any>();
@@ -18,6 +18,7 @@ export default function LoginScreen() {
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [pendingLoginEmail, setPendingLoginEmail] = useState<string | null>(null);
+  const [pendingTwoFactorEmail, setPendingTwoFactorEmail] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [resendingOtp, setResendingOtp] = useState(false);
   const otpAttemptInFlight = useRef(false);
@@ -30,6 +31,12 @@ export default function LoginScreen() {
         setPendingLoginEmail(data.email);
         setCode('');
         showSuccess('A 6-digit sign-in verification code was sent to your email.');
+        return;
+      }
+      if (data.requires2fa) {
+        setPendingTwoFactorEmail(data.email);
+        setCode('');
+        showSuccess('Enter the code from your authenticator app.');
         return;
       }
       showError('The connected server did not start OTP verification. Please update the backend and try again.');
@@ -63,6 +70,7 @@ export default function LoginScreen() {
     setBankAccounts(data.bankAccounts || []);
     setPortfolio(data.portfolio || null);
     setPendingLoginEmail(null);
+    setPendingTwoFactorEmail(null);
     setCode('');
   };
 
@@ -83,10 +91,31 @@ export default function LoginScreen() {
     }
   };
 
+  const verifyTwoFactorCode = async (totp: string) => {
+    if (!pendingTwoFactorEmail || totp.length !== 6 || otpAttemptInFlight.current) return;
+
+    otpAttemptInFlight.current = true;
+    setLoading(true);
+    try {
+      const data = await verifyTwoFactor(pendingTwoFactorEmail, totp, password);
+      await completeLogin(data);
+      setPendingTwoFactorEmail(null);
+    } catch (error: any) {
+      showError(error.message || 'Unable to verify two-factor code');
+      setCode('');
+    } finally {
+      otpAttemptInFlight.current = false;
+      setLoading(false);
+    }
+  };
+
   const handleLoginOtpChange = (value: string) => {
     const cleaned = value.replace(/\D/g, '').slice(0, 6);
     setCode(cleaned);
-    if (cleaned.length === 6) void verifyLoginCode(cleaned);
+    if (cleaned.length === 6) {
+      if (pendingTwoFactorEmail) void verifyTwoFactorCode(cleaned);
+      else void verifyLoginCode(cleaned);
+    }
   };
 
   const handleResendLoginOtp = async () => {
@@ -111,7 +140,7 @@ export default function LoginScreen() {
           <Text style={styles.description}>Sign in to continue managing your wallet and investments.</Text>
 
           <SectionCard title="Sign in">
-            {!pendingLoginEmail ? (
+            {!pendingLoginEmail && !pendingTwoFactorEmail ? (
               <>
                 <TextInput
                   value={identifier}
@@ -137,7 +166,7 @@ export default function LoginScreen() {
                     onPress={() => setIsPasswordVisible((visible) => !visible)}
                     style={styles.passwordToggle}
                   >
-                    <MaterialCommunityIcons name={isPasswordVisible ? 'eye-off' : 'eye'} size={22} color="#94a3b8" />
+                    <AppIcon name={isPasswordVisible ? 'eye-off' : 'eye'} size={22} color="#94a3b8" />
                   </Pressable>
                 </View>
                 <Text onPress={() => navigation.navigate('ForgotPassword')} style={styles.forgotLink}>Forgot password?</Text>
@@ -145,29 +174,33 @@ export default function LoginScreen() {
               </>
             ) : (
               <>
-                <Text style={styles.verificationHint}>Enter the 6-digit sign-in code sent to your registered email.</Text>
+                <Text style={styles.verificationHint}>
+                  {pendingTwoFactorEmail
+                    ? 'Enter the 6-digit code from your authenticator app.'
+                    : 'Enter the 6-digit sign-in code sent to your registered email.'}
+                </Text>
                 <View style={styles.otpRow}>
                   <TextInput
                     value={code}
                     onChangeText={handleLoginOtpChange}
-                    placeholder="6-digit OTP"
+                    placeholder={pendingTwoFactorEmail ? '6-digit 2FA code' : '6-digit OTP'}
                     placeholderTextColor="#94a3b8"
                     style={[styles.input, styles.otpInput]}
                     keyboardType="number-pad"
                     maxLength={6}
                     editable={!loading}
                   />
-                  <Pressable
+                  {!pendingTwoFactorEmail ? <Pressable
                     accessibilityRole="button"
                     onPress={handleResendLoginOtp}
                     disabled={resendingOtp || loading}
                     style={({ pressed }) => [styles.resendButton, (pressed || resendingOtp || loading) && styles.resendButtonDisabled]}
                   >
                     <Text style={styles.resendButtonText}>{resendingOtp ? 'Sending…' : 'Resend code'}</Text>
-                  </Pressable>
+                  </Pressable> : null}
                 </View>
                 {loading ? <Text style={styles.verificationHint}>Verifying code…</Text> : null}
-                <Text onPress={() => setPendingLoginEmail(null)} style={styles.forgotLink}>Back to login</Text>
+                <Text onPress={() => { setPendingLoginEmail(null); setPendingTwoFactorEmail(null); setCode(''); }} style={styles.forgotLink}>Back to login</Text>
               </>
             )}
           </SectionCard>

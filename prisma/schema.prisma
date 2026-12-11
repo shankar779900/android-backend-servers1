@@ -104,6 +104,7 @@ model Transaction {
 
   @@index([bankAccountId], map: "Transaction_bankAccountId_fkey")
   @@index([userId], map: "Transaction_userId_fkey")
+  @@unique([referenceTxnId])
 }
 
 model InvestmentEarning {

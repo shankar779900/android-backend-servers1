@@ -40,8 +40,8 @@ export async function checkHealth() { return request('/api/health'); }
 export async function login(identifier: string, password: string) {
   return request('/api/login', { method: 'POST', body: JSON.stringify({ identifier, password }) });
 }
-export async function verifyTwoFactor(email: string, code: string) {
-  return request('/api/2fa/verify', { method: 'POST', body: JSON.stringify({ email, code }) });
+export async function verifyTwoFactor(email: string, code: string, password: string) {
+  return request('/api/2fa/verify', { method: 'POST', body: JSON.stringify({ email, code, password }) });
 }
 
 export async function verifyLoginOtp(email: string, otp: string) {
@@ -68,7 +68,7 @@ export async function setupTwoFactor() { return request('/api/2fa/setup', { meth
 export async function enableTwoFactor(code: string) {
   return request('/api/2fa/enable', { method: 'POST', body: JSON.stringify({ code }) });
 }
-export async function disableTwoFactor() { return request('/api/2fa/disable', { method: 'POST' }); }
+export async function disableTwoFactor(code: string) { return request('/api/2fa/disable', { method: 'POST', body: JSON.stringify({ code }) }); }
 export async function sendSignupOtp(email: string) {
   return request('/api/register/send-otp', { method: 'POST', body: JSON.stringify({ email, purpose: 'signup' }) });
 }

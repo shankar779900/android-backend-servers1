@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, RefreshControl, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -23,6 +23,7 @@ export default function ProfileScreen() {
   const [referralCode, setReferralCode] = useState<string | null>(null);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [loading2fa, setLoading2fa] = useState(false);
+  const [disable2faCode, setDisable2faCode] = useState('');
 
   useEffect(() => {
     if (user) {
@@ -57,10 +58,15 @@ export default function ProfileScreen() {
 
   const handleToggle2fa = async () => {
     if (twoFactorEnabled) {
+      if (!/^\d{6}$/.test(disable2faCode)) {
+        showError('Enter the 6-digit authenticator code to disable two-step verification.');
+        return;
+      }
       setLoading2fa(true);
       try {
-        await disableTwoFactor();
+        await disableTwoFactor(disable2faCode);
         setTwoFactorEnabled(false);
+        setDisable2faCode('');
         showSuccess('Two-step verification is now disabled.');
       } catch (error: any) {
         showError(error.message || 'Unable to disable 2FA');
@@ -164,6 +170,17 @@ export default function ProfileScreen() {
               <Text style={styles.detailLabel}>Two-step verification</Text>
               <Text style={styles.settingDescription}>{twoFactorEnabled ? 'Enabled for this account' : 'Add an authenticator app for extra protection'}</Text>
             </View>
+            {twoFactorEnabled ? (
+              <TextInput
+                value={disable2faCode}
+                onChangeText={(value) => setDisable2faCode(value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit code"
+                placeholderTextColor="#94a3b8"
+                keyboardType="number-pad"
+                maxLength={6}
+                style={styles.disable2faInput}
+              />
+            ) : null}
             <Pressable onPress={handleToggle2fa} disabled={loading2fa} style={({ pressed }) => [styles.authenticatorButton, pressed && styles.authenticatorButtonPressed, loading2fa && styles.authenticatorButtonDisabled]}>
               <AuthenticatorLogo size={48} enabled={twoFactorEnabled} />
               <Text style={styles.authenticatorButtonText}>{twoFactorEnabled ? 'Disable' : 'Enable'}</Text>
@@ -216,6 +233,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+  },
+  disable2faInput: {
+    width: 96,
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    color: '#f8fafc',
+    textAlign: 'center',
   },
   authenticatorButtonPressed: {
     opacity: 0.7,
